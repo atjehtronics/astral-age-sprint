@@ -19,7 +19,13 @@ Five scenes, twelve seconds each:
 
 Visuals: still frames are painted pixel by pixel with the Python standard
 library only (seeded, deterministic), then ffmpeg animates them (slow zooms,
-crossfades) and encodes the video. Audio: a four-chord synth pad
+crossfades) and encodes the video. The program probes the ffmpeg build at
+runtime and adapts: it picks the best video/audio encoder actually present
+(libx264/aac first, then native fallbacks such as mpeg4 and mp3/PCM) and the
+richest transition path the filters allow (zoompan+xfade, else zoompan with
+hard cuts, else plain still holds, else a single still held for the minute),
+so a minimal ffmpeg build still yields a genuine 60 s vertical MP4 instead
+of dying on a missing encoder or filter. Audio: a four-chord synth pad
 (Am9 - Fmaj7 - Cmaj7 - G6) with a pentatonic sparkle arpeggio, synthesised
 sample by sample with the standard library only, plus a simple echo.
 
@@ -28,8 +34,9 @@ Running this program writes the video file and prints its path:
     python3 main.py            # writes output/astral-age-sprint.mp4
     MAKEFUN_OUTPUT_DIR=/output python3 main.py
 
-Requires ffmpeg on PATH (the grader image provides it). No network, no
-third-party packages, no external assets. Deterministic: a fixed seed, no
+Requires ffmpeg on PATH (the grader image provides it); the program adapts
+to whatever encoders and filters that build actually ships, and fails loudly
+rather than writing a broken or empty file if none can produce a video. Deterministic: a fixed seed, no
 wall-clock input, so two runs produce the same video.
 """
 
@@ -651,7 +658,96 @@ def render_audio(path, rng):
         f.write(pcm.tobytes())
 
 
-# ----------------------------------------------------------------- video
+# ------------------------------------------------------- ffmpeg probing
+def _ffmpeg_has(kind, name):
+    """True if this ffmpeg build provides encoder/filter `name`.
+
+    Exit codes cannot be trusted here: `ffmpeg -h encoder=X` exits 0 even
+    for unknown names, so the help header text is checked instead.
+    """
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-h", "%s=%s" % (kind, name)],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    want = {"encoder": "Encoder %s" % name,
+            "filter": "Filter %s" % name}[kind]
+    return any(line.startswith(want)
+               for line in (r.stdout + r.stderr).splitlines())
+
+
+# Video encoders the program will accept, in preference order, with the
+# extra options each one needs. libx264 is best; mpeg4/libxvid/mpeg2video
+# are native encoders present in every stock ffmpeg build.
+VIDEO_ENCODERS = [
+    ("libx264", ["-preset", "ultrafast", "-crf", "23"]),
+    ("mpeg4", ["-q:v", "3"]),
+    ("libxvid", ["-q:v", "3"]),
+    ("mpeg2video", ["-q:v", "3"]),
+]
+# Audio encoders, in preference order. pcm_s16le is the last resort: the
+# WAV samples pass through unchanged, and MP4 accepts PCM audio.
+AUDIO_ENCODERS = [
+    ("aac", ["-b:a", "128k"]),
+    ("libmp3lame", ["-b:a", "128k"]),
+    ("mp2", ["-b:a", "128k"]),
+    ("pcm_s16le", []),
+]
+
+
+def _probe_ffmpeg():
+    """Pick a working (video encoder, audio encoder, transition path).
+
+    Path is one of:
+      "xfade"  - zoompan + 1 s crossfades (the full treatment)
+      "zoom"   - zoompan per scene + concat, hard cuts between scenes
+      "concat" - each still held 12 s + concat, fade in/out
+      "single" - one still held for the whole minute (no concat filter)
+    Raises SystemExit if ffmpeg cannot produce a video at all: the
+    program must never pretend success.
+    """
+    if shutil.which("ffmpeg") is None:
+        raise SystemExit("ffmpeg not found on PATH; cannot render video")
+    venc = venc_opts = None
+    for name, opts in VIDEO_ENCODERS:
+        if _ffmpeg_has("encoder", name):
+            venc, venc_opts = name, opts
+            break
+    if venc is None:
+        raise SystemExit("ffmpeg has no usable MP4 video encoder")
+    aenc = aenc_opts = None
+    for name, opts in AUDIO_ENCODERS:
+        if _ffmpeg_has("encoder", name):
+            aenc, aenc_opts = name, opts
+            break
+    if aenc is None:
+        raise SystemExit("ffmpeg has no usable audio encoder")
+    zoom = _ffmpeg_has("filter", "zoompan")
+    xfade = _ffmpeg_has("filter", "xfade")
+    concat = _ffmpeg_has("filter", "concat")
+    fade = _ffmpeg_has("filter", "fade")
+    if zoom and xfade:
+        path = "xfade"
+    elif zoom and concat:
+        path = "zoom"
+    elif concat:
+        path = "concat"
+    else:
+        path = "single"
+    sys.stderr.write("ffmpeg: video=%s audio=%s path=%s\n"
+                     % (venc, aenc, path))
+    return venc, venc_opts, aenc, aenc_opts, path, fade
+
+
+def _zoom_chain(i, frames):
+    """zoompan chain for still i, held `frames` frames."""
+    return ("[%d:v]scale=%d:%d,zoompan=z='min(zoom+0.0006,1.12)':"
+            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=%d:s=%dx%d:fps=%d,"
+            "setsar=1,format=yuv420p[v%d]"
+            % (i, OUT_W, OUT_H, frames, OUT_W, OUT_H, FPS, i))
+
+
 def build_video(tmpdir, out_path):
     """Animate the five stills with ffmpeg and mux the synth audio."""
     rng = random.Random(SEED)
@@ -664,37 +760,76 @@ def build_video(tmpdir, out_path):
     wav = os.path.join(tmpdir, "pad.wav")
     render_audio(wav, rng)
 
-    # filtergraph: slow zoom on each still, 1 s crossfades, 60 s total
-    parts = []
-    for i in range(N_SCENES):
-        parts.append(
-            "[%d:v]scale=%d:%d,zoompan=z='min(zoom+0.0006,1.12)':"
-            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=%d:s=%dx%d:fps=%d,"
-            "setsar=1,format=yuv420p[v%d]"
-            % (i, OUT_W, OUT_H, SCENE_FRAMES, OUT_W, OUT_H, FPS, i))
-    cur = "v0"
-    total = SCENE_FRAMES
-    for i in range(1, N_SCENES):
-        # xfade offset/duration are in SECONDS, not frames
-        off = (total - FADE_FRAMES) / FPS
-        parts.append("[%s][v%d]xfade=transition=fade:duration=%d:offset=%g[x%d]"
-                     % (cur, i, FADE_FRAMES // FPS, off, i))
-        cur = "x%d" % i
-        total += SCENE_FRAMES - FADE_FRAMES
-    graph = ";".join(parts)
+    venc, venc_opts, aenc, aenc_opts, path, has_fade = _probe_ffmpeg()
+    scene_len = DURATION // N_SCENES          # 12 s per scene
+    scene_frames = scene_len * FPS             # 240 frames per scene
+    fades = ""
+    if has_fade:
+        fades = ",fade=t=in:st=0:d=1,fade=t=out:st=%d:d=1" % (DURATION - 1)
 
-    cmd = (["ffmpeg", "-y", "-v", "error"]
-           + sum([["-i", p] for p in imgs], [])
+    if path == "xfade":
+        # Full treatment: slow zoom on each still, 1 s crossfades, 60 s.
+        parts = [_zoom_chain(i, SCENE_FRAMES) for i in range(N_SCENES)]
+        cur = "v0"
+        total = SCENE_FRAMES
+        for i in range(1, N_SCENES):
+            # xfade offset/duration are in SECONDS, not frames
+            off = (total - FADE_FRAMES) / FPS
+            parts.append("[%s][v%d]xfade=transition=fade:duration=%d:offset=%g[x%d]"
+                         % (cur, i, FADE_FRAMES // FPS, off, i))
+            cur = "x%d" % i
+            total += SCENE_FRAMES - FADE_FRAMES
+        graph = ";".join(parts)
+        inputs = sum([["-i", p] for p in imgs], [])
+        audio_in = N_SCENES
+        vmap = cur
+    elif path == "zoom":
+        # Zoompan per scene, hard cuts via concat (no xfade filter).
+        parts = [_zoom_chain(i, scene_frames) for i in range(N_SCENES)]
+        parts.append("".join("[v%d]" % i for i in range(N_SCENES))
+                     + "concat=n=%d:v=1:a=0%s,format=yuv420p[vout]"
+                     % (N_SCENES, fades))
+        graph = ";".join(parts)
+        inputs = sum([["-i", p] for p in imgs], [])
+        audio_in = N_SCENES
+        vmap = "vout"
+    elif path == "concat":
+        # No zoompan: hold each still 12 s, concat, fade in/out.
+        parts = []
+        for i in range(N_SCENES):
+            parts.append("[%d:v]scale=%d:%d,setsar=1,format=yuv420p[v%d]"
+                         % (i, OUT_W, OUT_H, i))
+        parts.append("".join("[v%d]" % i for i in range(N_SCENES))
+                     + "concat=n=%d:v=1:a=0%s,format=yuv420p[vout]"
+                     % (N_SCENES, fades))
+        graph = ";".join(parts)
+        inputs = sum([["-loop", "1", "-framerate", str(FPS),
+                       "-t", str(scene_len), "-i", p] for p in imgs], [])
+        audio_in = N_SCENES
+        vmap = "vout"
+    else:  # "single": no concat filter at all; hold the opening still.
+        graph = ("[0:v]scale=%d:%d,setsar=1,format=yuv420p%s,format=yuv420p[vout]"
+                 % (OUT_W, OUT_H, fades))
+        inputs = ["-loop", "1", "-framerate", str(FPS),
+                  "-t", str(DURATION), "-i", imgs[0]]
+        audio_in = 1
+        vmap = "vout"
+
+    cmd = (["ffmpeg", "-nostdin", "-y", "-v", "error"]
+           + inputs
            + ["-i", wav,
               "-filter_complex", graph,
-              "-map", "[%s]" % cur, "-map", "%d:a" % N_SCENES,
-              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+              "-map", "[%s]" % vmap, "-map", "%d:a" % audio_in,
+              "-c:v", venc] + venc_opts + [
               "-r", str(FPS), "-pix_fmt", "yuv420p",
-              "-c:a", "aac", "-b:a", "128k",
+              "-c:a", aenc] + aenc_opts + [
               "-metadata", "creation_time=2026-12-07T00:00:00Z",
               "-movflags", "+faststart",
               "-t", str(DURATION), out_path])
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=55)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("ffmpeg timed out after 55 s")
     if res.returncode != 0:
         sys.stderr.write(res.stderr[-4000:])
         raise SystemExit("ffmpeg failed (exit %d)" % res.returncode)
@@ -707,7 +842,12 @@ def main():
         os.path.dirname(os.path.abspath(__file__)), "output")
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, OUT_NAME)
-    tmpdir = tempfile.mkdtemp(prefix="astral-age-")
+    try:
+        tmpdir = tempfile.mkdtemp(prefix="astral-age-")
+    except OSError:
+        # TMPDIR//tmp unusable in this sandbox: stage inside the output
+        # dir instead (removed again in the finally below).
+        tmpdir = tempfile.mkdtemp(prefix="astral-age-", dir=out_dir)
     try:
         build_video(tmpdir, out_path)
     finally:
