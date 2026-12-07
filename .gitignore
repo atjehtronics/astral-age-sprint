@@ -1,0 +1,9 @@
+# entry working files (not part of the submission)
+bundle.tar.gz
+run-note.md
+muse-usage.jsonl
+result.json
+kit/
+output/
+*.mp4
+__pycache__/
