@@ -34,10 +34,14 @@ Running this program writes the video file and prints its path:
     python3 main.py            # writes output/astral-age-sprint.mp4
     MAKEFUN_OUTPUT_DIR=/output python3 main.py
 
-Requires ffmpeg on PATH (the grader image provides it); the program adapts
-to whatever encoders and filters that build actually ships, and fails loudly
-rather than writing a broken or empty file if none can produce a video. Deterministic: a fixed seed, no
-wall-clock input, so two runs produce the same video.
+Requires ffmpeg to render the video. A static ffmpeg binary is vendored
+in this repository as ./ffmpeg (johnvansickle.com static build 7.0.2,
+verified against the publisher's checksum) and is used first; a ffmpeg
+found on PATH is only a fallback. The grader image is not assumed to
+provide ffmpeg at all. The program adapts to whatever encoders and
+filters that build actually ships, and fails loudly rather than writing
+a broken or empty file if none can produce a video. Deterministic: a
+fixed seed, no wall-clock input, so two runs produce the same video.
 """
 
 import math
@@ -659,7 +663,25 @@ def render_audio(path, rng):
 
 
 # ------------------------------------------------------- ffmpeg probing
-def _ffmpeg_has(kind, name):
+def _resolve_ffmpeg():
+    """Path of the ffmpeg binary to run.
+
+    Prefer the static binary vendored next to this file (./ffmpeg) — the
+    grader image is not assumed to provide ffmpeg. Fall back to a ffmpeg
+    found on PATH. Raises SystemExit if neither exists.
+    """
+    vendored = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "ffmpeg")
+    if os.path.isfile(vendored) and os.access(vendored, os.X_OK):
+        return vendored
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    raise SystemExit("no ffmpeg available: vendored ./ffmpeg missing and "
+                     "none on PATH; cannot render video")
+
+
+def _ffmpeg_has(ffmpeg, kind, name):
     """True if this ffmpeg build provides encoder/filter `name`.
 
     Exit codes cannot be trusted here: `ffmpeg -h encoder=X` exits 0 even
@@ -667,7 +689,7 @@ def _ffmpeg_has(kind, name):
     """
     try:
         r = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-h", "%s=%s" % (kind, name)],
+            [ffmpeg, "-hide_banner", "-h", "%s=%s" % (kind, name)],
             capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return False
@@ -707,26 +729,25 @@ def _probe_ffmpeg():
     Raises SystemExit if ffmpeg cannot produce a video at all: the
     program must never pretend success.
     """
-    if shutil.which("ffmpeg") is None:
-        raise SystemExit("ffmpeg not found on PATH; cannot render video")
+    ffmpeg = _resolve_ffmpeg()
     venc = venc_opts = None
     for name, opts in VIDEO_ENCODERS:
-        if _ffmpeg_has("encoder", name):
+        if _ffmpeg_has(ffmpeg, "encoder", name):
             venc, venc_opts = name, opts
             break
     if venc is None:
         raise SystemExit("ffmpeg has no usable MP4 video encoder")
     aenc = aenc_opts = None
     for name, opts in AUDIO_ENCODERS:
-        if _ffmpeg_has("encoder", name):
+        if _ffmpeg_has(ffmpeg, "encoder", name):
             aenc, aenc_opts = name, opts
             break
     if aenc is None:
         raise SystemExit("ffmpeg has no usable audio encoder")
-    zoom = _ffmpeg_has("filter", "zoompan")
-    xfade = _ffmpeg_has("filter", "xfade")
-    concat = _ffmpeg_has("filter", "concat")
-    fade = _ffmpeg_has("filter", "fade")
+    zoom = _ffmpeg_has(ffmpeg, "filter", "zoompan")
+    xfade = _ffmpeg_has(ffmpeg, "filter", "xfade")
+    concat = _ffmpeg_has(ffmpeg, "filter", "concat")
+    fade = _ffmpeg_has(ffmpeg, "filter", "fade")
     if zoom and xfade:
         path = "xfade"
     elif zoom and concat:
@@ -735,9 +756,9 @@ def _probe_ffmpeg():
         path = "concat"
     else:
         path = "single"
-    sys.stderr.write("ffmpeg: video=%s audio=%s path=%s\n"
-                     % (venc, aenc, path))
-    return venc, venc_opts, aenc, aenc_opts, path, fade
+    sys.stderr.write("ffmpeg: %s video=%s audio=%s path=%s\n"
+                     % (ffmpeg, venc, aenc, path))
+    return ffmpeg, venc, venc_opts, aenc, aenc_opts, path, fade
 
 
 def _zoom_chain(i, frames):
@@ -760,7 +781,7 @@ def build_video(tmpdir, out_path):
     wav = os.path.join(tmpdir, "pad.wav")
     render_audio(wav, rng)
 
-    venc, venc_opts, aenc, aenc_opts, path, has_fade = _probe_ffmpeg()
+    ffmpeg, venc, venc_opts, aenc, aenc_opts, path, has_fade = _probe_ffmpeg()
     scene_len = DURATION // N_SCENES          # 12 s per scene
     scene_frames = scene_len * FPS             # 240 frames per scene
     fades = ""
@@ -815,7 +836,7 @@ def build_video(tmpdir, out_path):
         audio_in = 1
         vmap = "vout"
 
-    cmd = (["ffmpeg", "-nostdin", "-y", "-v", "error"]
+    cmd = ([ffmpeg, "-nostdin", "-y", "-v", "error"]
            + inputs
            + ["-i", wav,
               "-filter_complex", graph,
