@@ -2,10 +2,13 @@
 """Astral Age Sprint - One Minute of Star Magic.
 
 A program that writes ONE vertical MP4 video (540x960, 20 fps, 60 seconds),
-the pilot for an 80s New Age space-magic fantasy series. Everything in the
-video is generated end to end by this program itself: original characters,
-original visuals, original audio. No real people, no borrowed clips, art,
-music, logos or characters from other properties.
+the pilot for an 80s New Age space-magic fantasy series, PLUS a poster
+still of the finale scene at /output/entry.png. The bounty judges entries
+by comparing entry.png images, so the program writes both: the video is
+the entry's program output, the poster is the frame the judge compares.
+Everything in the video is generated end to end by this program itself:
+original characters, original visuals, original audio. No real people, no
+borrowed clips, art, music, logos or characters from other properties.
 
 Five scenes, twelve seconds each:
   1. Opening hook - the hooded traveller on a chrome ridge under a nebula,
@@ -29,9 +32,11 @@ of dying on a missing encoder or filter. Audio: a four-chord synth pad
 (Am9 - Fmaj7 - Cmaj7 - G6) with a pentatonic sparkle arpeggio, synthesised
 sample by sample with the standard library only, plus a simple echo.
 
-Running this program writes the video file and prints its path:
+Running this program writes the video and the poster still and prints
+their paths:
 
     python3 main.py            # writes output/astral-age-sprint.mp4
+                               # and output/entry.png
     MAKEFUN_OUTPUT_DIR=/output python3 main.py
 
 Requires ffmpeg to render the video. A static ffmpeg binary is vendored
@@ -65,6 +70,11 @@ FADE_FRAMES = 20                # 1 s crossfade between scenes
 N_SCENES = 5
 SEED = 20261207
 OUT_NAME = "astral-age-sprint.mp4"
+POSTER_NAME = "entry.png"
+POSTER_MAX_BYTES = 1048576      # judge gate: at most 1 MiB
+# Poster sizes tried in order (vertical, within the 1024x1024 gate):
+# 540x960 first, then smaller until the PNG fits under 1 MiB.
+POSTER_SIZES = [(540, 960), (480, 854), (432, 768)]
 SR = 16000                      # audio sample rate (Hz), mono
 
 # ------------------------------------------------------------------- PNG
@@ -89,6 +99,69 @@ def write_png(path, px, w, h):
     png += chunk(b"IEND", b"")
     with open(path, "wb") as f:
         f.write(png)
+
+
+def scale_canvas(px, w, h, tw, th):
+    """Bilinear resample of an RGB bytearray to tw x th.
+
+    Used to upscale the 270x480 finale still to the poster's 540x960
+    (the video's resolution), so the poster is the same frame the video
+    shows, at the same size, rather than a blocky nearest-neighbour copy.
+    """
+    out = bytearray(tw * th * 3)
+    xs = []
+    for x in range(tw):
+        sx = (x + 0.5) * w / tw - 0.5
+        x0 = int(math.floor(sx))
+        fx = sx - x0
+        if x0 < 0:
+            x0, fx = 0, 0.0
+        x1 = x0 + 1 if x0 + 1 < w else w - 1
+        xs.append((x0, x1, fx))
+    ys = []
+    for y in range(th):
+        sy = (y + 0.5) * h / th - 0.5
+        y0 = int(math.floor(sy))
+        fy = sy - y0
+        if y0 < 0:
+            y0, fy = 0, 0.0
+        y1 = y0 + 1 if y0 + 1 < h else h - 1
+        ys.append((y0, y1, fy))
+    for y in range(th):
+        y0, y1, fy = ys[y]
+        r0, r1 = y0 * w * 3, y1 * w * 3
+        orow = y * tw * 3
+        for x in range(tw):
+            x0, x1, fx = xs[x]
+            i00, i01 = r0 + x0 * 3, r0 + x1 * 3
+            i10, i11 = r1 + x0 * 3, r1 + x1 * 3
+            o = orow + x * 3
+            for c in range(3):
+                top = px[i00 + c] + (px[i01 + c] - px[i00 + c]) * fx
+                bot = px[i10 + c] + (px[i11 + c] - px[i10 + c]) * fx
+                out[o + c] = int(top + (bot - top) * fy + 0.5)
+    return out
+
+
+def write_poster(tmpdir, out_dir, portal_cv):
+    """Write the finale scene as /output/entry.png, the frame the judge
+    compares. Tries 540x960 first, then smaller sizes, until the PNG is
+    under the 1 MiB gate. Returns (path, width, height, size_bytes).
+    Raises SystemExit if no size fits: a poster that fails the gate is
+    never judged, so the program must fail loudly instead of writing
+    an oversize file.
+    """
+    for tw, th in POSTER_SIZES:
+        px = scale_canvas(portal_cv.px, portal_cv.w, portal_cv.h, tw, th)
+        tmp = os.path.join(tmpdir, "entry.png")
+        write_png(tmp, px, tw, th)
+        size = os.path.getsize(tmp)
+        if size <= POSTER_MAX_BYTES:
+            path = os.path.join(out_dir, POSTER_NAME)
+            shutil.copyfile(tmp, path)
+            os.chmod(path, 0o644)
+            return path, tw, th, size
+    raise SystemExit("poster PNG exceeds the 1 MiB gate at every size")
 
 
 # ---------------------------------------------------------------- canvas
@@ -770,11 +843,17 @@ def _zoom_chain(i, frames):
 
 
 def build_video(tmpdir, out_path):
-    """Animate the five stills with ffmpeg and mux the synth audio."""
+    """Animate the five stills with ffmpeg and mux the synth audio,
+    then write the finale scene as the entry.png poster still.
+    Returns (video_path, poster_path, poster_w, poster_h, poster_bytes).
+    """
     rng = random.Random(SEED)
     imgs = []
+    portal_cv = None
     for i, fn in enumerate(SCENES):
         cv = fn(rng)
+        if i == N_SCENES - 1:
+            portal_cv = cv          # the finale: the poster's frame
         p = os.path.join(tmpdir, "s%d.png" % (i + 1))
         write_png(p, cv.px, W, H)
         imgs.append(p)
@@ -855,7 +934,11 @@ def build_video(tmpdir, out_path):
         sys.stderr.write(res.stderr[-4000:])
         raise SystemExit("ffmpeg failed (exit %d)" % res.returncode)
     os.chmod(out_path, 0o644)
-    return out_path
+    # The judge compares entry.png: the finale frame, upscaled to the
+    # video's resolution, written next to the MP4.
+    out_dir = os.path.dirname(out_path)
+    poster_path, pw, ph, psize = write_poster(tmpdir, out_dir, portal_cv)
+    return out_path, poster_path, pw, ph, psize
 
 
 def main():
@@ -870,7 +953,7 @@ def main():
         # dir instead (removed again in the finally below).
         tmpdir = tempfile.mkdtemp(prefix="astral-age-", dir=out_dir)
     try:
-        build_video(tmpdir, out_path)
+        out_path, poster_path, pw, ph, psize = build_video(tmpdir, out_path)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     size = os.path.getsize(out_path)
@@ -878,6 +961,9 @@ def main():
     print("size_bytes: %d" % size)
     print("duration_s: %d" % DURATION)
     print("resolution: %dx%d" % (OUT_W, OUT_H))
+    print("poster: %s" % poster_path)
+    print("poster_size_bytes: %d" % psize)
+    print("poster_resolution: %dx%d" % (pw, ph))
 
 
 if __name__ == "__main__":

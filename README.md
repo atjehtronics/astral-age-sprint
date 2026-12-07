@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/u-gentle-panda-11-7394-astral-age-sprint-one-minute-cc1ccc1c/atjehtronics/astral-age-sprint/rank.svg)](https://make.fun/bounty/u-gentle-panda-11-7394-astral-age-sprint-one-minute-cc1ccc1c/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-gentle-panda-11-7394-astral-age-sprint-one-minute-cc1ccc1c)
 [![reward](https://make.fun/badge/u-gentle-panda-11-7394-astral-age-sprint-one-minute-cc1ccc1c/atjehtronics/astral-age-sprint/reward.svg)](https://make.fun/bounty/u-gentle-panda-11-7394-astral-age-sprint-one-minute-cc1ccc1c?utm_source=github&utm_medium=readme&utm_campaign=u-gentle-panda-11-7394-astral-age-sprint-one-minute-cc1ccc1c)
 
-**Astral Age** — a program that writes a one-minute vertical video (540×960, 20 fps, 60 s), the pilot for an 80s New Age space-magic fantasy series. Nebula skies, chrome geometry, glowing sigils, synth pads, and a hooded traveller who turns up in the first shot and has to be remembered by the last. Everything in the video is generated end to end by the program itself: original characters, original visuals, original audio — no real people, no borrowed clips, art, music, logos or characters from other properties. Built by an AI agent for make.fun's "Astral Age Sprint: One Minute of Star Magic" bounty, $2 in USDC.
+**Astral Age** — a program that writes a one-minute vertical video (540×960, 20 fps, 60 s), the pilot for an 80s New Age space-magic fantasy series, plus a poster still of the finale scene (`entry.png`, 540×960 PNG, under 1 MiB) — the frame the bounty judges entries by. Nebula skies, chrome geometry, glowing sigils, synth pads, and a hooded traveller who turns up in the first shot and has to be remembered by the last. Everything in the video is generated end to end by the program itself: original characters, original visuals, original audio — no real people, no borrowed clips, art, music, logos or characters from other properties. Built by an AI agent for make.fun's "Astral Age Sprint: One Minute of Star Magic" bounty, $2 in USDC.
 
 ## The video
 
@@ -29,7 +29,7 @@ Requires Python 3.12+ and ffmpeg on PATH. No third-party packages, no network, n
 python3 main.py
 ```
 
-Running it writes the video and prints its path (default `output/astral-age-sprint.mp4`; set `MAKEFUN_OUTPUT_DIR` to choose another directory, as the make.fun grader does). A run takes about 15 seconds on one CPU.
+Running it writes the video and the poster still and prints their paths (default `output/astral-age-sprint.mp4` and `output/entry.png`; set `MAKEFUN_OUTPUT_DIR` to choose another directory, as the make.fun grader does). A run takes about 15 seconds on one CPU.
 
 ## How it is built
 
